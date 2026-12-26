@@ -1,0 +1,6 @@
+{
+  "name": "MEDERA",
+  "description": "Smart digital prescription, medicine reminder, and connected healthcare platform for Doctors, Patients, and Pharmacists.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
