@@ -1388,6 +1388,12 @@
       "role": "pharmacist",
       "userId": "PHARM-001",
       "createdAt": "2026-12-25T14:31:03.898Z"
+    },
+    "62aef983786dbf9c455e10286f94adf3583e5468b7f0d50d": {
+      "token": "62aef983786dbf9c455e10286f94adf3583e5468b7f0d50d",
+      "role": "patient",
+      "userId": "PAT-1001",
+      "createdAt": "2026-12-27T13:41:16.564Z"
     }
   }
 }

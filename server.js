@@ -1,17 +1,19 @@
 // server.ts
+import path2 from "node:path";
+import { fileURLToPath } from "node:url";
+import express2 from "express";
+import { createServer as createViteServer } from "vite";
+
+// server/app.ts
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import express from "express";
 import { GoogleGenAI } from "@google/genai";
-import { createServer as createViteServer } from "vite";
 dotenv.config();
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-var DATA_FILE = path.resolve(__dirname, ".medera-data.json");
-var PORT = Number(process.env.PORT || 3e3);
+var DATA_FILE = process.env.VERCEL ? path.resolve("/tmp", ".medera-data.json") : path.resolve(process.cwd(), ".medera-data.json");
+var SESSION_SECRET = process.env.SESSION_SECRET || "medera-demo-session-secret-v1";
 function todayISO(offsetDays = 0) {
   const d = /* @__PURE__ */ new Date();
   d.setDate(d.getDate() + offsetDays);
@@ -562,12 +564,46 @@ function toPharmacistPrescriptionView(rx) {
     }))
   };
 }
+function signSessionToken(role, userId) {
+  const payload = Buffer.from(
+    JSON.stringify({ role, userId, iat: Date.now() }),
+    "utf-8"
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+function verifySessionToken(token) {
+  if (!token) return null;
+  if (db.sessions[token]) return db.sessions[token];
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8"));
+    if (!parsed.role || !parsed.userId || !["doctor", "patient", "pharmacist"].includes(parsed.role)) {
+      return null;
+    }
+    return {
+      token,
+      role: parsed.role,
+      userId: parsed.userId,
+      createdAt: new Date(parsed.iat || Date.now()).toISOString()
+    };
+  } catch {
+    return null;
+  }
+}
 function getSessionFromRequest(req) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) return null;
   const token = header.slice("Bearer ".length).trim();
-  if (!token) return null;
-  return db.sessions[token] || null;
+  return verifySessionToken(token);
 }
 function requireRole(role) {
   return (req, res, next) => {
@@ -693,7 +729,7 @@ function createSimulatedAssistantReply(message, role, language) {
     return "\u0CA8\u0CAE\u0CB8\u0CCD\u0C95\u0CBE\u0CB0! \u0CAE\u0CC6\u0CA1\u0CC6\u0CB0\u0CBE \u0CB5\u0CC8\u0CA6\u0CCD\u0CAF\u0CB0\u0CC1, \u0CB0\u0CCB\u0C97\u0CBF\u0C97\u0CB3\u0CC1 \u0CAE\u0CA4\u0CCD\u0CA4\u0CC1 \u0C94\u0CB7\u0CA7\u0CBF \u0CB5\u0CCD\u0CAF\u0CBE\u0CAA\u0CBE\u0CB0\u0CBF\u0C97\u0CB3\u0CA8\u0CCD\u0CA8\u0CC1 \u0C92\u0C82\u0CA6\u0CC7 \u0CB8\u0CC1\u0CB0\u0C95\u0CCD\u0CB7\u0CBF\u0CA4 \u0CB5\u0CC7\u0CA6\u0CBF\u0C95\u0CC6\u0CAF\u0CB2\u0CCD\u0CB2\u0CBF \u0CB8\u0C82\u0CAA\u0CB0\u0CCD\u0C95\u0CBF\u0CB8\u0CC1\u0CA4\u0CCD\u0CA4\u0CA6\u0CC6.";
   return "Hello! Medera connects doctors, patients, and pharmacists in one calm, privacy-first platform. Click Get Started to explore any role dashboard with demo credentials.";
 }
-async function startServer() {
+function createMederaApp() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
   app.post("/api/auth/login/doctor", (req, res) => {
@@ -704,7 +740,7 @@ async function startServer() {
       res.status(401).json({ error: "Invalid doctor email or password." });
       return;
     }
-    const token = crypto.randomBytes(24).toString("hex");
+    const token = signSessionToken("doctor", doctor.id);
     db.sessions[token] = {
       token,
       role: "doctor",
@@ -722,7 +758,7 @@ async function startServer() {
       res.status(401).json({ error: "Invalid pharmacist email or password." });
       return;
     }
-    const token = crypto.randomBytes(24).toString("hex");
+    const token = signSessionToken("pharmacist", pharmacist.id);
     db.sessions[token] = {
       token,
       role: "pharmacist",
@@ -735,18 +771,22 @@ async function startServer() {
   app.post("/api/auth/login/patient", (req, res) => {
     const phone = normalizePhone(String(req.body?.phone || ""));
     const otp = String(req.body?.otp || "").trim();
+    if (phone.length < 10) {
+      res.status(400).json({ error: "Please enter a valid 10-digit phone number." });
+      return;
+    }
     if (otp !== "1234") {
-      res.status(401).json({ error: "Invalid OTP. Please enter demo OTP 1234." });
+      res.status(401).json({ error: "Invalid OTP. Please try again." });
       return;
     }
     const patient = db.patients.find((p) => normalizePhone(p.phone) === phone);
     if (!patient) {
       res.status(404).json({
-        error: "No patient found with this phone number. Ask your doctor to register you or try a demo number."
+        error: "This phone number is not registered. Please contact your doctor to register your account."
       });
       return;
     }
-    const token = crypto.randomBytes(24).toString("hex");
+    const token = signSessionToken("patient", patient.id);
     db.sessions[token] = {
       token,
       role: "patient",
@@ -1304,15 +1344,27 @@ Medical safety rules (STRICT):
       });
     }
   });
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, service: "medera-api" });
+  });
+  return app;
+}
+
+// server.ts
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path2.dirname(__filename);
+var PORT = Number(process.env.PORT || 3e3);
+async function startServer() {
+  const app = createMederaApp();
   if (process.env.NODE_ENV === "production") {
-    const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
+    const distPath = path2.resolve(__dirname, "dist");
+    app.use(express2.static(distPath));
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api/")) {
         next();
         return;
       }
-      res.sendFile(path.join(distPath, "index.html"));
+      res.sendFile(path2.join(distPath, "index.html"));
     });
   } else {
     const vite = await createViteServer({

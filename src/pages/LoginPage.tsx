@@ -228,7 +228,9 @@ export function LoginPage({role, onBack, onSuccess}: LoginPageProps) {
             )}
 
             {error && (
-              <div className="rounded-xl bg-[#FAE9E8] text-[#9C3A36] px-4 py-2.5 text-sm font-medium">{error}</div>
+              <div role="alert" className="rounded-xl bg-[#FAE9E8] text-[#9C3A36] px-4 py-2.5 text-sm font-medium">
+                {error}
+              </div>
             )}
 
             <button
